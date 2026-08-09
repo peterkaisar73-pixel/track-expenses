@@ -207,20 +207,39 @@ function manualGoldPriceModal(){
   });
 }
 
+// Many free public JSON APIs are only meant to be called from a server, not directly from
+// browser JS, so they don't send an Access-Control-Allow-Origin header and the browser blocks
+// the request entirely (this is what was happening — not just the missing EGP currency).
+// We try a direct call first, then fall back through a couple of well-known public CORS
+// proxies that re-serve the same response with an open CORS header. If every attempt fails
+// (proxy down, offline, etc.) we fall through to the manual entry modal, so the app never breaks.
+async function corsFetchJSON(targetUrl){
+  const attempts=[
+    targetUrl,
+    "https://api.allorigins.win/raw?url="+encodeURIComponent(targetUrl),
+    "https://api.codetabs.com/v1/proxy/?quest="+encodeURIComponent(targetUrl)
+  ];
+  let lastErr=null;
+  for(const url of attempts){
+    try{
+      const res=await fetch(url,{cache:"no-store"});
+      if(!res.ok) throw Error("HTTP "+res.status);
+      return await res.json();
+    }catch(e){lastErr=e;}
+  }
+  throw lastErr||Error("تعذر الوصول للمصدر");
+}
+
 async function refreshGoldPrice(silent=false){
   let lastError=null;
   const sources=[
     // goldprice.dev's /v1/carat endpoint only supports 31 major currencies and EGP is not
     // one of them, so we fetch the price in USD and convert with a live USD->EGP rate.
     async()=>{
-      const [priceRes,fxRes]=await Promise.all([
-        fetch("https://api.goldprice.dev/v1/carat?currency=USD&ts="+Date.now(),{cache:"no-store",mode:"cors"}),
-        fetch("https://open.er-api.com/v6/latest/USD?ts="+Date.now(),{cache:"no-store",mode:"cors"})
+      const [data,fx]=await Promise.all([
+        corsFetchJSON("https://api.goldprice.dev/v1/carat?currency=USD&ts="+Date.now()),
+        corsFetchJSON("https://open.er-api.com/v6/latest/USD?ts="+Date.now())
       ]);
-      if(!priceRes.ok) throw Error("GoldPrice HTTP "+priceRes.status);
-      if(!fxRes.ok) throw Error("FX HTTP "+fxRes.status);
-      const data=await priceRes.json();
-      const fx=await fxRes.json();
       const egpRate=Number(fx?.rates?.EGP||0);
       if(!Number.isFinite(egpRate)||egpRate<=0) throw Error("سعر صرف الجنيه غير متاح");
       const usd21=Number(data.price_gram_21k||0), usd24=Number(data.price_gram_24k||0), usd18=Number(data.price_gram_18k||0);
@@ -228,9 +247,7 @@ async function refreshGoldPrice(silent=false){
     },
     // Fallback in case a future version of the API adds EGP directly.
     async()=>{
-      const res=await fetch("https://api.goldprice.dev/v1/carat?currency=EGP&ts="+Date.now(),{cache:"no-store",mode:"cors"});
-      if(!res.ok) throw Error("GoldPrice HTTP "+res.status);
-      const data=await res.json();
+      const data=await corsFetchJSON("https://api.goldprice.dev/v1/carat?currency=EGP&ts="+Date.now());
       return {p21:Number(data.price_gram_21k||0),p24:Number(data.price_gram_24k||0),p18:Number(data.price_gram_18k||0)};
     }
   ];
